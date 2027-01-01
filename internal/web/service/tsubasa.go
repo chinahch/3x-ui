@@ -459,12 +459,34 @@ func (s *TsubasaService) GetUserLink(id int, hostOverride string) (string, strin
 		return "", raw, err
 	}
 	if link, ok := links[user.Name]; ok && link != "" {
-		return link, raw, nil
+		return rewriteLinkTransport(link, cfg.Transport), raw, nil
 	}
 	if link, ok := links[""]; ok && link != "" {
-		return link, raw, nil
+		return rewriteLinkTransport(link, cfg.Transport), raw, nil
 	}
 	return "", raw, errors.New("未在 tsubasa-tun -link 输出中找到该用户的链接")
+}
+
+func rewriteLinkTransport(link, transport string) string {
+	if strings.TrimSpace(transport) != "faketcp" {
+		return link
+	}
+	if strings.Contains(link, "transport=faketcp-auto") {
+		return strings.ReplaceAll(link, "transport=faketcp-auto", "transport=faketcp")
+	}
+	if strings.Contains(link, "transport=") {
+		return link
+	}
+	hashIdx := strings.Index(link, "#")
+	base, frag := link, ""
+	if hashIdx >= 0 {
+		base, frag = link[:hashIdx], link[hashIdx:]
+	}
+	sep := "?"
+	if strings.Contains(base, "?") {
+		sep = "&"
+	}
+	return base + sep + "transport=faketcp" + frag
 }
 
 func (s *TsubasaService) GetLogs(after int) (*tsubasa.LogsResponse, error) {

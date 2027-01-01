@@ -337,11 +337,32 @@ export default function TsubasaPage() {
 
   const copyText = async (text: string) => {
     try {
-      await navigator.clipboard.writeText(text);
-      message.success('已复制到剪贴板');
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        message.success('已复制到剪贴板');
+        return;
+      }
     } catch {
-      message.warning('复制失败，请手动选中复制');
+      // Fallback below for plain HTTP contexts
     }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      if (ok) {
+        message.success('已复制到剪贴板');
+        return;
+      }
+    } catch {
+      // Fall through to manual copy hint
+    }
+    message.warning('复制失败，请手动选中复制');
   };
 
   const handleSaveConfig = async () => {
@@ -661,7 +682,8 @@ export default function TsubasaPage() {
                         <Select
                           options={[
                             { value: 'udp', label: '纯 UDP (默认)' },
-                            { value: 'auto', label: 'auto (UDP + TCP)' },
+                            { value: 'auto', label: 'auto (UDP + FakeTCP 自动)' },
+                            { value: 'faketcp', label: 'FakeTCP (强制 transport=faketcp)' },
                           ]}
                         />
                       </Form.Item>

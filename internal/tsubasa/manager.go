@@ -193,6 +193,9 @@ func buildExitToml(cfg *model.TsubasaConfig, peersPath, sockPath string) string 
 	fmt.Fprintf(&b, "firewall = %t\n", cfg.Firewall)
 
 	if v := strings.TrimSpace(cfg.Transport); v != "" && v != "udp" {
+		if v == "faketcp" {
+			v = "auto"
+		}
 		fmt.Fprintf(&b, "transport = %s\n", strconv.Quote(v))
 	}
 	if v := strings.TrimSpace(cfg.Look); v != "" {
