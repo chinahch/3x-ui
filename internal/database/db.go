@@ -124,6 +124,8 @@ func allModels() []any {
 		&model.InboundMovePeer{},
 		&model.MasterRouting{},
 		&model.RevokedSession{},
+		&model.TsubasaConfig{},
+		&model.TsubasaUser{},
 	}
 }
 

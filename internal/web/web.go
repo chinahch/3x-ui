@@ -25,6 +25,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/eventbus"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
 	"github.com/mhsanaei/3x-ui/v3/internal/mtproto"
+	"github.com/mhsanaei/3x-ui/v3/internal/tsubasa"
 	"github.com/mhsanaei/3x-ui/v3/internal/tuic"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/cronspec"
@@ -384,70 +385,13 @@ func (s *Server) startTask(restartXray bool, loc *time.Location) {
 	common.GoRecover("missed-traffic-resets", gateDatabaseJob(resetJob).Run)
 	_, _ = s.cron.AddJob(cadenceTrafficResets, resetJob)
 
-	// Check whether xray is running every second
-	_, _ = s.cron.AddJob(cadenceXrayRunning, job.NewCheckXrayRunningJob())
-
-	// Check if xray needs to be restarted every 30 seconds
-	_, _ = s.cron.AddFunc(cadenceXrayRestart, func() {
-		s.xrayService.ApplyPendingRestart()
-	})
-
-	s.startXrayTraffic(xrayTrafficJob)
-
-	// Reconcile mtproto (mtg) sidecars and scrape their traffic
-	mtJob := job.NewMtprotoJob()
-	_, _ = s.cron.AddJob(cadenceMtproto, mtJob)
-	go gateDatabaseJob(mtJob).Run()
-
-	// Reconcile embedded AmneziaWG interfaces; traffic rides Xray's own stats
-	awgJob := job.NewAmneziaWGJob()
-	_, _ = s.cron.AddJob(cadenceAmneziaWG, awgJob)
-	go gateDatabaseJob(awgJob).Run()
-
-	tuicJob := job.NewTuicJob()
-	_, _ = s.cron.AddJob(cadenceTuic, tuicJob)
-	go gateDatabaseJob(tuicJob).Run()
-
-	// check client ips from log file every 10 sec
-	_, _ = s.cron.AddJob(cadenceClientIPScan, job.NewCheckClientIpJob())
-
-	s.nodeHeartbeatJob = job.NewNodeHeartbeatJob()
-	_, _ = s.cron.AddJob(cadenceNodeHeartbeat, s.nodeHeartbeatJob)
-
-	s.nodeTrafficJob = job.NewNodeTrafficSyncJob()
-	_, _ = s.cron.AddJob(cadenceNodeTraffic, s.nodeTrafficJob)
-
-	// The cadence is the job's own period: its window counts checks, not seconds.
-	_, _ = s.cron.AddJob("@every "+job.ClientTrafficAlertPeriod.String(), job.NewClientTrafficAlertJob())
-	_, _ = s.cron.AddJob("@every "+job.SubLeakAlertPeriod.String(), job.NewSubLeakAlertJob())
-	var moveRunning atomic.Bool
-	_, _ = s.cron.AddFunc("@every 2s", func() {
-		if !moveRunning.CompareAndSwap(false, true) {
-			return
-		}
-		defer moveRunning.Store(false)
-		if err := service.RunOneDisabledInboundMove(s.ctx); err != nil && s.ctx.Err() == nil {
-			logger.Warning("Inbound move paused:", err)
-		}
-	})
-
-	// Outbound subscription auto-refresh (respects per-sub updateInterval)
-	_, _ = s.cron.AddJob(cadenceOutboundSub, job.NewOutboundSubscriptionJob())
-
-	_, _ = s.cron.AddJob(cadenceReapOrphans, job.NewReapSyncOrphansJob())
-
-	// Warm permanent routing URLs immediately and refresh them outside the
-	// latency-sensitive subscription request path.
-	remoteRoutingJob := job.NewRemoteRoutingJob()
-	_, _ = s.cron.AddJob(cadenceRemoteRouting, remoteRoutingJob)
-	common.GoRecover("remote-routing-warm", gateDatabaseJob(remoteRoutingJob).Run)
-	_, _ = s.cron.AddJob("@every "+job.PostgresClientsBloatCheckInterval.String(), job.NewPostgresClientsBloatJob(s.ctx))
+	// Tsubasa-only mode: run the lightweight tsubasa-tun manager instead of Xray/MTProto/WG/TUIC.
+	tsubasaJob := job.NewTsubasaJob()
+	_, _ = s.cron.AddJob("@every 10s", tsubasaJob)
+	go gateDatabaseJob(tsubasaJob).Run()
 
 	// check client ips from log file every day
 	_, _ = s.cron.AddJob("@daily", job.NewClearLogsJob())
-	_, _ = s.cron.AddJob(cadenceXrayLogPrune, job.NewPruneXrayLogsJob())
-	_, _ = s.cron.AddJob("@hourly", job.NewWarpIpJob())
-	_, _ = s.cron.AddJob(cadenceRealityWatch, job.NewRealityWatchJob())
 
 	_, _ = s.cron.AddFunc(cadenceTrafficResets, s.alignResetZones)
 
@@ -903,6 +847,7 @@ func (s *Server) stop(ctx context.Context, stopXray bool, stopTgBot bool) error 
 		})
 	}
 	if stopXray {
+		_ = tsubasa.GetManager().Stop(false)
 		tuic.GetManager().StopAll()
 		if err := job.NewTuicJob().FlushStoppedTraffic(); err != nil {
 			logger.Warning("persist final TUIC traffic on shutdown failed:", err)
