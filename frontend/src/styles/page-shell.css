@@ -7,6 +7,7 @@
   .nodes-page,
   .groups-page,
   .hosts-page,
+  .tsubasa-page,
   .api-docs-page,
   .sponsors-page
 ) {
@@ -39,7 +40,8 @@
 .settings-page .content-area,
 .nodes-page .content-area,
 .groups-page .content-area,
-.hosts-page .content-area {
+.hosts-page .content-area,
+.tsubasa-page .content-area {
   padding: 24px;
 }
 
@@ -54,7 +56,8 @@
   }
 
   .xray-page .content-area,
-  .settings-page .content-area {
+  .settings-page .content-area,
+  .tsubasa-page .content-area {
     padding: 60px 12px 12px;
   }
 }
