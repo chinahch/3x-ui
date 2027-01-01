@@ -123,7 +123,9 @@ func (s *TsubasaService) SaveConfig(input *model.TsubasaConfig) (*model.TsubasaC
 	}
 	cfg.Look = strings.TrimSpace(input.Look)
 	cfg.LookSite = strings.TrimSpace(input.LookSite)
-	cfg.ObfsPrefix = strings.TrimSpace(input.ObfsPrefix)
+	if obfs := strings.TrimSpace(input.ObfsPrefix); obfs != "" {
+		cfg.ObfsPrefix = obfs
+	}
 	cfg.MaxRate = strings.TrimSpace(input.MaxRate)
 	cfg.ConnWindow = strings.TrimSpace(input.ConnWindow)
 	cfg.Idle = strings.TrimSpace(input.Idle)

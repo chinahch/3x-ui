@@ -994,6 +994,13 @@ export default function TsubasaPage() {
                           >
                             <Input placeholder="留空自动探测" />
                           </Form.Item>
+                          <Form.Item
+                            name="idle"
+                            label="空闲超时 (idle)"
+                            tooltip="设备无流量多久后判定离线并释放会话（默认 2m，跨境建议 5m）"
+                          >
+                            <Input placeholder="5m" />
+                          </Form.Item>
                         </div>
                       </div>
 
