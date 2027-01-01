@@ -291,7 +291,7 @@ type nodeProbe struct {
 	rtt  time.Duration
 }
 
-func pickNearestLeasewebNode(ctx context.Context) (string, float64, error) {
+func rankLeasewebNodes(ctx context.Context) ([]nodeProbe, error) {
 	results := make(chan nodeProbe, len(leasewebNodes))
 	var wg sync.WaitGroup
 	for _, host := range leasewebNodes {
@@ -311,33 +311,25 @@ func pickNearestLeasewebNode(ctx context.Context) (string, float64, error) {
 	}
 	wg.Wait()
 	close(results)
-	var best nodeProbe
-	found := false
+	ranked := make([]nodeProbe, 0, len(leasewebNodes))
 	for r := range results {
-		if !found || r.rtt < best.rtt {
-			best = r
-			found = true
-		}
+		ranked = append(ranked, r)
 	}
-	if !found {
-		return "", 0, errors.New("无法连接任何 Leaseweb 公共测速节点 (端口 5201)")
+	if len(ranked) == 0 {
+		return nil, errors.New("无法连接任何 Leaseweb 公共测速节点 (端口 5201)")
 	}
-	return best.node, float64(best.rtt.Microseconds()) / 1000.0, nil
+	sort.Slice(ranked, func(i, j int) bool {
+		return ranked[i].rtt < ranked[j].rtt
+	})
+	return ranked, nil
 }
 
-func RunLeasewebBenchmark(ctx context.Context) (*BenchmarkResult, error) {
-	if !cmdExists("iperf3") {
-		return nil, errors.New("未安装 iperf3，请勾选自动安装或切换为手动指定带宽模式")
-	}
-	node, rttMs, err := pickNearestLeasewebNode(ctx)
-	if err != nil {
-		return nil, err
-	}
-	bctx, cancel := context.WithTimeout(ctx, 18*time.Second)
+func runSingleIperf3(ctx context.Context, node string, port int, rttMs float64) (*BenchmarkResult, error) {
+	bctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	out, err := runCmdOutput(bctx, "iperf3", "-4", "-c", node, "-p", "5201", "-P", "1", "-t", "5", "-J")
+	out, err := runCmdOutput(bctx, "iperf3", "-4", "-c", node, "-p", strconv.Itoa(port), "-P", "1", "-t", "5", "-J")
 	if err != nil && out == "" {
-		return nil, fmt.Errorf("iperf3 测速失败 (%s): %w", node, err)
+		return nil, fmt.Errorf("iperf3 测速失败 (%s:%d): %w", node, port, err)
 	}
 	var parsed struct {
 		Error     string `json:"error"`
@@ -359,10 +351,10 @@ func RunLeasewebBenchmark(ctx context.Context) (*BenchmarkResult, error) {
 		} `json:"end"`
 	}
 	if jErr := json.Unmarshal([]byte(out), &parsed); jErr != nil {
-		return nil, fmt.Errorf("解析 iperf3 结果失败 (%s): %w", node, jErr)
+		return nil, fmt.Errorf("解析 iperf3 结果失败 (%s:%d): %w", node, port, jErr)
 	}
 	if parsed.Error != "" {
-		return nil, fmt.Errorf("iperf3 节点忙碌或出错 (%s): %s", node, parsed.Error)
+		return nil, fmt.Errorf("iperf3 节点忙碌或出错 (%s:%d): %s", node, port, parsed.Error)
 	}
 	sentMbps := parsed.End.SumSent.BitsPerSecond / 1e6
 	recvMbps := parsed.End.SumReceived.BitsPerSecond / 1e6
@@ -390,7 +382,7 @@ func RunLeasewebBenchmark(ctx context.Context) (*BenchmarkResult, error) {
 		}
 	}
 	return &BenchmarkResult{
-		Node:           node,
+		Node:           fmt.Sprintf("%s:%d", node, port),
 		RTTMs:          float64(int(rttMs*10)) / 10,
 		SentMbps:       float64(int(sentMbps*10)) / 10,
 		RecvMbps:       float64(int(recvMbps*10)) / 10,
@@ -399,6 +391,44 @@ func RunLeasewebBenchmark(ctx context.Context) (*BenchmarkResult, error) {
 		RetransRatePct: float64(int(retransRate*100)) / 100,
 		DurationSec:    5,
 	}, nil
+}
+
+func RunLeasewebBenchmark(ctx context.Context) (*BenchmarkResult, error) {
+	if !cmdExists("iperf3") {
+		return nil, errors.New("未安装 iperf3，请勾选自动安装或切换为手动指定带宽模式")
+	}
+	ranked, err := rankLeasewebNodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(ranked) > 4 {
+		ranked = ranked[:4]
+	}
+	offset := int(time.Now().UnixNano() % 10)
+	if offset < 0 {
+		offset = -offset
+	}
+	var lastErr error
+	for _, candidate := range ranked {
+		rttMs := float64(candidate.rtt.Microseconds()) / 1000.0
+		for i := range 4 {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			port := 5201 + ((offset + i) % 10)
+			res, rErr := runSingleIperf3(ctx, candidate.node, port, rttMs)
+			if rErr == nil && res != nil && res.SteadyMbps > 0 {
+				return res, nil
+			}
+			if rErr != nil {
+				lastErr = rErr
+			}
+		}
+	}
+	if lastErr == nil {
+		lastErr = errors.New("所有 Leaseweb 测速节点与端口当前均不可用")
+	}
+	return nil, lastErr
 }
 
 func (m *Manager) backupDir() string {
