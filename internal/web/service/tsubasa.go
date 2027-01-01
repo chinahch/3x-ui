@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -18,7 +19,10 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/tsubasa"
 )
 
-var validPeerNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
+var (
+	validPeerNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
+	tsubasaInitMu   sync.Mutex
+)
 
 type TsubasaService struct{}
 
@@ -49,6 +53,14 @@ func (s *TsubasaService) GetConfig() (*model.TsubasaConfig, error) {
 	var cfg model.TsubasaConfig
 	err := db.First(&cfg).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
+		tsubasaInitMu.Lock()
+		defer tsubasaInitMu.Unlock()
+		if err = db.First(&cfg).Error; err == nil {
+			return &cfg, nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
 		cfg = model.TsubasaConfig{
 			Enable:     true,
 			Listen:     ":15300",
@@ -64,6 +76,19 @@ func (s *TsubasaService) GetConfig() (*model.TsubasaConfig, error) {
 		}
 		if createErr := db.Create(&cfg).Error; createErr != nil {
 			return nil, createErr
+		}
+		var userCount int64
+		if db.Model(&model.TsubasaUser{}).Count(&userCount).Error == nil && userCount == 0 {
+			defaultUser := &model.TsubasaUser{
+				Name:     "admin",
+				Password: randomHexSecret(24),
+				IPs:      s.allocateNextIP(cfg.TunAddr, nil),
+				Remark:   "默认用户",
+				Enable:   true,
+			}
+			if userErr := db.Create(defaultUser).Error; userErr != nil {
+				logger.Warning("failed to create default tsubasa admin user:", userErr)
+			}
 		}
 		return &cfg, nil
 	}
@@ -133,6 +158,9 @@ func (s *TsubasaService) getAllUsersRaw() ([]model.TsubasaUser, error) {
 }
 
 func (s *TsubasaService) ListUsers() ([]TsubasaUserView, error) {
+	if _, err := s.GetConfig(); err != nil {
+		return nil, err
+	}
 	users, err := s.getAllUsersRaw()
 	if err != nil {
 		return nil, err
