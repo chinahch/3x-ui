@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -522,4 +523,126 @@ func rewriteLinkTransport(link, transport string) string {
 
 func (s *TsubasaService) GetLogs(after int) (*tsubasa.LogsResponse, error) {
 	return tsubasa.GetManager().Logs(after)
+}
+
+type TsubasaTuneOverview struct {
+	Env       tsubasa.TuneEnv        `json:"env"`
+	Snapshots []tsubasa.TuneSnapshot `json:"snapshots"`
+}
+
+func (s *TsubasaService) GetTuneOverview(ctx context.Context) (*TsubasaTuneOverview, error) {
+	env := tsubasa.ProbeTuneEnv(ctx)
+	snaps, err := tsubasa.GetManager().ListTuneSnapshots()
+	if err != nil {
+		return nil, err
+	}
+	return &TsubasaTuneOverview{
+		Env:       env,
+		Snapshots: snaps,
+	}, nil
+}
+
+func (s *TsubasaService) RunTune(ctx context.Context, req tsubasa.TuneRunRequest) (*tsubasa.TuneRunResult, error) {
+	var warnings []string
+	if req.AutoInstall {
+		warnings = append(warnings, tsubasa.EnsureTuneDeps(ctx)...)
+	}
+	env := tsubasa.ProbeTuneEnv(ctx)
+
+	var bench *tsubasa.BenchmarkResult
+	var mbps float64
+	var retransmits int64
+	var retransRatePct float64
+
+	if strings.ToLower(strings.TrimSpace(req.Mode)) == "manual" {
+		if req.ManualMbps <= 0 {
+			return nil, errors.New("手动模式下请填写大于 0 的带宽值 (Mbps)")
+		}
+		mbps = req.ManualMbps
+	} else {
+		var err error
+		bench, err = tsubasa.RunLeasewebBenchmark(ctx)
+		if err != nil {
+			return nil, err
+		}
+		mbps = bench.SteadyMbps
+		retransmits = bench.Retransmits
+		retransRatePct = bench.RetransRatePct
+	}
+
+	plan := tsubasa.ComputeTunePlan(env, mbps, retransmits, retransRatePct, req.ForceHTB, env.Writable)
+	if req.DryRun {
+		return &tsubasa.TuneRunResult{
+			Env:       env,
+			Benchmark: bench,
+			Plan:      plan,
+			Applied:   false,
+			Warnings:  warnings,
+		}, nil
+	}
+
+	cfg, err := s.GetConfig()
+	if err != nil {
+		return nil, err
+	}
+	snapID := time.Now().Format("20060102-150405")
+	snap := tsubasa.TuneSnapshot{
+		ID:            snapID,
+		CreatedAt:     time.Now().Format(time.RFC3339),
+		Note:          fmt.Sprintf("%s · %.0fM (%s)", req.Mode, plan.TargetMbps, plan.Tier),
+		Iface:         env.Iface,
+		DefaultRoute:  env.DefaultRoute,
+		InitSystem:    env.InitSystem,
+		Sysctl:        env.CurrentSysctl,
+		TsubasaMax:    cfg.MaxRate,
+		TsubasaWindow: cfg.ConnWindow,
+		TsubasaIdle:   cfg.Idle,
+		AppliedPlan:   &plan,
+	}
+	if err := tsubasa.GetManager().SaveTuneSnapshot(snap); err != nil {
+		return nil, err
+	}
+
+	persistedPath, applyWarnings, err := tsubasa.ApplySystemTune(ctx, env, plan)
+	warnings = append(warnings, applyWarnings...)
+	if err != nil {
+		return nil, err
+	}
+
+	cfg.MaxRate = plan.TsubasaMaxRate
+	cfg.ConnWindow = plan.TsubasaConnWindow
+	cfg.Idle = plan.TsubasaIdle
+	if _, err := s.SaveConfig(cfg); err != nil {
+		warnings = append(warnings, fmt.Sprintf("更新 Tsubasa 配置告警: %v", err))
+	}
+
+	afterEnv := tsubasa.ProbeTuneEnv(ctx)
+	return &tsubasa.TuneRunResult{
+		Env:           afterEnv,
+		Benchmark:     bench,
+		Plan:          plan,
+		Applied:       true,
+		SnapshotID:    snapID,
+		PersistedPath: persistedPath,
+		Warnings:      warnings,
+	}, nil
+}
+
+func (s *TsubasaService) RollbackTune(ctx context.Context, id string) ([]string, error) {
+	snap, err := tsubasa.GetManager().LoadTuneSnapshot(id)
+	if err != nil {
+		return nil, err
+	}
+	warnings := tsubasa.RollbackSystemTune(ctx, *snap)
+	cfg, err := s.GetConfig()
+	if err != nil {
+		return warnings, err
+	}
+	cfg.MaxRate = snap.TsubasaMax
+	cfg.ConnWindow = snap.TsubasaWindow
+	cfg.Idle = snap.TsubasaIdle
+	if _, err := s.SaveConfig(cfg); err != nil {
+		warnings = append(warnings, fmt.Sprintf("恢复 Tsubasa 参数告警: %v", err))
+	}
+	return warnings, nil
 }

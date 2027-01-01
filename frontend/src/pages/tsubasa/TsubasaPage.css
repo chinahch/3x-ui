@@ -506,3 +506,44 @@
   color: var(--tb-text);
   user-select: all;
 }
+
+/* Network auto-tuner */
+.tb-tune-stats {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 960px) {
+  .tb-tune-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.tb-tune-stat {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--tb-border);
+  background: var(--tb-card-bg);
+}
+
+.tb-tune-stat-label {
+  font-size: 11.5px;
+  color: var(--tb-faint);
+}
+
+.tb-tune-stat-val {
+  margin-top: 4px;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--tb-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.tb-tune-notes {
+  margin: 12px 0 0;
+  padding-left: 18px;
+  color: var(--tb-muted);
+  font-size: 12.5px;
+  line-height: 1.75;
+}

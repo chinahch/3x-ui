@@ -2,12 +2,15 @@ package controller
 
 import (
 	"net"
+	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/mhsanaei/3x-ui/v3/internal/tsubasa"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
 )
 
@@ -57,6 +60,9 @@ func (a *TsubasaController) initRouter(g *gin.RouterGroup) {
 	g.POST("/users/reset/:id", a.resetUserTraffic)
 	g.GET("/users/link/:id", a.getUserLink)
 	g.GET("/logs", a.getLogs)
+	g.GET("/tune/env", a.getTuneEnv)
+	g.POST("/tune/run", a.runTune)
+	g.POST("/tune/rollback", a.rollbackTune)
 }
 
 func (a *TsubasaController) getStatus(c *gin.Context) {
@@ -198,4 +204,46 @@ func (a *TsubasaController) getLogs(c *gin.Context) {
 		return
 	}
 	jsonObj(c, logs, nil)
+}
+
+func (a *TsubasaController) getTuneEnv(c *gin.Context) {
+	overview, err := a.tsubasaService.GetTuneOverview(c.Request.Context())
+	if err != nil {
+		jsonMsg(c, "检测网络环境失败", err)
+		return
+	}
+	jsonObj(c, overview, nil)
+}
+
+func (a *TsubasaController) runTune(c *gin.Context) {
+	rc := http.NewResponseController(c.Writer)
+	_ = rc.SetWriteDeadline(time.Now().Add(95 * time.Second))
+
+	var req tsubasa.TuneRunRequest
+	if err := c.ShouldBind(&req); err != nil {
+		jsonMsg(c, "调优参数无效", err)
+		return
+	}
+	res, err := a.tsubasaService.RunTune(c.Request.Context(), req)
+	if err != nil {
+		jsonMsg(c, "执行网络调优失败", err)
+		return
+	}
+	jsonObj(c, res, nil)
+}
+
+func (a *TsubasaController) rollbackTune(c *gin.Context) {
+	var body struct {
+		ID string `json:"id" form:"id"`
+	}
+	if err := c.ShouldBind(&body); err != nil || strings.TrimSpace(body.ID) == "" {
+		jsonMsg(c, "请提供有效的快照 ID", err)
+		return
+	}
+	warnings, err := a.tsubasaService.RollbackTune(c.Request.Context(), body.ID)
+	if err != nil {
+		jsonMsg(c, "回滚失败", err)
+		return
+	}
+	jsonObj(c, gin.H{"warnings": warnings}, nil)
 }

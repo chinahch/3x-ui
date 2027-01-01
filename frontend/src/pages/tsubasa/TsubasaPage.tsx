@@ -31,8 +31,10 @@ import {
   CloudServerOutlined,
   CodeOutlined,
   CopyOutlined,
+  DashboardOutlined,
   DeleteOutlined,
   EditOutlined,
+  HistoryOutlined,
   PlayCircleOutlined,
   PlusOutlined,
   PoweroffOutlined,
@@ -120,6 +122,96 @@ interface LogLine {
   text: string;
 }
 
+interface TuneDropStats {
+  udpRcvbufErrors: number;
+  udpSndbufErrors: number;
+  tcpRetransSegs: number;
+  tcDropped: number;
+  tcFlowsPlimit: number;
+}
+
+interface TuneEnv {
+  kernel: string;
+  cpus: number;
+  memMB: number;
+  isLXC: boolean;
+  initSystem: string;
+  iface: string;
+  defaultRoute: string;
+  combined: number;
+  multiQueue: boolean;
+  currentQdisc: string;
+  bbrAllowed: boolean;
+  tools: {
+    tc: boolean;
+    ethtool: boolean;
+    iperf3: boolean;
+    ip: boolean;
+    sysctl: boolean;
+    nstat: boolean;
+  };
+  drops: TuneDropStats;
+  writable: Record<string, boolean>;
+  currentSysctl: Record<string, string>;
+}
+
+interface BenchmarkResult {
+  node: string;
+  rttMs: number;
+  sentMbps: number;
+  recvMbps: number;
+  steadyMbps: number;
+  retransmits: number;
+  retransRatePct: number;
+  durationSec: number;
+}
+
+interface TunePlan {
+  tier: string;
+  targetMbps: number;
+  useHTB: boolean;
+  htbRateMbit: number;
+  htbBurstKB: number;
+  fqFlowLimit: number;
+  initCwnd: number;
+  initRwnd: number;
+  enableOffload: boolean;
+  sysctl: Record<string, string>;
+  skippedSysctl?: string[];
+  tsubasaMaxRate: string;
+  tsubasaConnWindow: string;
+  tsubasaIdle: string;
+  notes: string[];
+}
+
+interface TuneSnapshot {
+  id: string;
+  createdAt: string;
+  note: string;
+  iface: string;
+  initSystem: string;
+  tsubasaMaxRate: string;
+  tsubasaConnWindow: string;
+  tsubasaIdle: string;
+}
+
+interface TuneRunResult {
+  env: TuneEnv;
+  benchmark?: BenchmarkResult;
+  plan: TunePlan;
+  applied: boolean;
+  snapshotId?: string;
+  persistedPath?: string;
+  warnings?: string[];
+}
+
+interface TuneOverview {
+  env: TuneEnv;
+  snapshots: TuneSnapshot[];
+}
+
+const BANDWIDTH_PRESETS = [50, 100, 200, 500, 1000];
+
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
 const GB = 1024 * 1024 * 1024;
 const AVATAR_GRADIENTS = [
@@ -200,6 +292,15 @@ export default function TsubasaPage() {
   const [linkValue, setLinkValue] = useState('');
   const [linkLoading, setLinkLoading] = useState(false);
 
+  const [tuneOverview, setTuneOverview] = useState<TuneOverview | null>(null);
+  const [tuneLoading, setTuneLoading] = useState(false);
+  const [tuneRunning, setTuneRunning] = useState(false);
+  const [tuneMode, setTuneMode] = useState<'auto' | 'manual'>('auto');
+  const [tuneManualMbps, setTuneManualMbps] = useState<number>(50);
+  const [tuneForceHTB, setTuneForceHTB] = useState<'auto' | 'on' | 'off'>('auto');
+  const [tuneAutoInstall, setTuneAutoInstall] = useState(true);
+  const [tuneResult, setTuneResult] = useState<TuneRunResult | null>(null);
+
   const pageClass = ['tsubasa-page', isDark ? 'is-dark' : '', isDark && isUltra ? 'is-ultra' : '']
     .filter(Boolean)
     .join(' ');
@@ -245,6 +346,71 @@ export default function TsubasaPage() {
       messageApi.warning(err instanceof Error ? err.message : '暂无日志（服务可能未运行）');
     }
   }, [messageApi]);
+
+  const loadTuneOverview = useCallback(async () => {
+    setTuneLoading(true);
+    try {
+      const data = await apiGet<TuneOverview>('/panel/api/tsubasa/tune/env');
+      setTuneOverview(data);
+    } catch (err) {
+      messageApi.error(err instanceof Error ? err.message : '检测网络环境失败');
+    } finally {
+      setTuneLoading(false);
+    }
+  }, [messageApi]);
+
+  const runTuneAction = async (dryRun: boolean) => {
+    setTuneRunning(true);
+    try {
+      const res = await httpRequest(
+        'POST',
+        '/panel/api/tsubasa/tune/run',
+        {
+          mode: tuneMode,
+          manualMbps: tuneManualMbps,
+          forceHTB: tuneForceHTB,
+          autoInstall: tuneAutoInstall,
+          dryRun,
+        },
+        { headers: JSON_HEADERS, timeout: 95000 },
+      );
+      const env = res.data as ApiEnvelope<TuneRunResult>;
+      if (!env?.success) {
+        throw new Error(env?.msg || '调优执行失败');
+      }
+      setTuneResult(env.obj);
+      messageApi.success(dryRun ? '已生成调优预览方案（未改动系统）' : '调优已应用并持久化生效');
+      await loadTuneOverview();
+      if (!dryRun) {
+        await loadAll(true, true);
+      }
+    } catch (err) {
+      messageApi.error(err instanceof Error ? err.message : '调优执行失败');
+    } finally {
+      setTuneRunning(false);
+    }
+  };
+
+  const handleRollbackTune = async (id: string) => {
+    setTuneRunning(true);
+    try {
+      const res = await apiPost<{ warnings?: string[] }>('/panel/api/tsubasa/tune/rollback', {
+        id,
+      });
+      if (res?.warnings && res.warnings.length > 0) {
+        messageApi.warning(`已回滚（含 ${res.warnings.length} 条告警）`);
+      } else {
+        messageApi.success('已无损回滚到所选快照');
+      }
+      setTuneResult(null);
+      await loadTuneOverview();
+      await loadAll(true, true);
+    } catch (err) {
+      messageApi.error(err instanceof Error ? err.message : '回滚失败');
+    } finally {
+      setTuneRunning(false);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -786,6 +952,8 @@ export default function TsubasaPage() {
                       setActiveTab(next);
                       if (next === 'logs') {
                         void loadLogs();
+                      } else if (next === 'tune') {
+                        void loadTuneOverview();
                       }
                     }}
                     options={[
@@ -804,6 +972,15 @@ export default function TsubasaPage() {
                           <Space size={6}>
                             <SettingOutlined aria-hidden />
                             <span>服务端配置</span>
+                          </Space>
+                        ),
+                      },
+                      {
+                        value: 'tune',
+                        label: (
+                          <Space size={6}>
+                            <DashboardOutlined aria-hidden />
+                            <span>网络调优</span>
                           </Space>
                         ),
                       },
@@ -1119,6 +1296,379 @@ export default function TsubasaPage() {
                           : '暂无日志输出（请确认 Tsubasa 服务正在运行）'}
                       </pre>
                     </div>
+                  )}
+
+                  {activeTab === 'tune' && (
+                    <Space direction="vertical" size={18} style={{ width: '100%' }}>
+                      <div className="tb-section-box">
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 8,
+                            flexWrap: 'wrap',
+                            marginBottom: 14,
+                          }}
+                        >
+                          <h3 className="tb-section-title" style={{ margin: 0 }}>
+                            <CloudServerOutlined aria-hidden /> 系统环境与丢包体检
+                          </h3>
+                          <Button
+                            size="small"
+                            icon={<ReloadOutlined aria-hidden />}
+                            loading={tuneLoading}
+                            onClick={() => void loadTuneOverview()}
+                          >
+                            重新检测
+                          </Button>
+                        </div>
+
+                        {tuneOverview?.env ? (
+                          <>
+                            <Space wrap size={[8, 8]} style={{ marginBottom: 14 }}>
+                              <Tag
+                                bordered={false}
+                                color={tuneOverview.env.isLXC ? 'gold' : 'blue'}
+                              >
+                                {tuneOverview.env.isLXC ? 'LXC / 容器' : 'KVM / 独立内核'}
+                              </Tag>
+                              <Tag bordered={false}>内核 {tuneOverview.env.kernel || '-'}</Tag>
+                              <Tag bordered={false}>
+                                {tuneOverview.env.cpus} vCPU / {tuneOverview.env.memMB} MB
+                              </Tag>
+                              <Tag bordered={false} color="cyan">
+                                网卡 {tuneOverview.env.iface || '-'}
+                                {tuneOverview.env.multiQueue
+                                  ? ` (多队列 ${tuneOverview.env.combined})`
+                                  : ' (单队列)'}
+                              </Tag>
+                              <Tag bordered={false}>{tuneOverview.env.initSystem}</Tag>
+                              <Tag
+                                bordered={false}
+                                color={tuneOverview.env.bbrAllowed ? 'success' : 'default'}
+                              >
+                                {tuneOverview.env.bbrAllowed ? '支持 BBR' : '无 BBR'}
+                              </Tag>
+                              <Tag
+                                bordered={false}
+                                color={tuneOverview.env.tools.tc ? 'success' : 'warning'}
+                              >
+                                tc {tuneOverview.env.tools.tc ? '✓' : '缺'}
+                              </Tag>
+                              <Tag
+                                bordered={false}
+                                color={tuneOverview.env.tools.ethtool ? 'success' : 'warning'}
+                              >
+                                ethtool {tuneOverview.env.tools.ethtool ? '✓' : '缺'}
+                              </Tag>
+                              <Tag
+                                bordered={false}
+                                color={tuneOverview.env.tools.iperf3 ? 'success' : 'warning'}
+                              >
+                                iperf3 {tuneOverview.env.tools.iperf3 ? '✓' : '缺'}
+                              </Tag>
+                            </Space>
+
+                            <div className="tb-tune-stats">
+                              <div className="tb-tune-stat">
+                                <div className="tb-tune-stat-label">UdpRcvbufErrors</div>
+                                <div className="tb-tune-stat-val">
+                                  {tuneOverview.env.drops.udpRcvbufErrors}
+                                </div>
+                              </div>
+                              <div className="tb-tune-stat">
+                                <div className="tb-tune-stat-label">UdpSndbufErrors</div>
+                                <div className="tb-tune-stat-val">
+                                  {tuneOverview.env.drops.udpSndbufErrors}
+                                </div>
+                              </div>
+                              <div className="tb-tune-stat">
+                                <div className="tb-tune-stat-label">TcpRetransSegs</div>
+                                <div className="tb-tune-stat-val">
+                                  {tuneOverview.env.drops.tcpRetransSegs}
+                                </div>
+                              </div>
+                              <div className="tb-tune-stat">
+                                <div className="tb-tune-stat-label">tc dropped</div>
+                                <div className="tb-tune-stat-val">
+                                  {tuneOverview.env.drops.tcDropped}
+                                </div>
+                              </div>
+                              <div className="tb-tune-stat">
+                                <div className="tb-tune-stat-label">fq flows_plimit</div>
+                                <div className="tb-tune-stat-val">
+                                  {tuneOverview.env.drops.tcFlowsPlimit}
+                                </div>
+                              </div>
+                            </div>
+
+                            {tuneOverview.env.currentQdisc && (
+                              <div
+                                style={{
+                                  marginTop: 10,
+                                  fontSize: 12,
+                                  color: 'var(--tb-faint)',
+                                  fontFamily: 'ui-monospace, monospace',
+                                }}
+                              >
+                                当前队列：{tuneOverview.env.currentQdisc}
+                              </div>
+                            )}
+                          </>
+                        ) : (
+                          <Text type="secondary">
+                            {tuneLoading
+                              ? '正在探测系统环境...'
+                              : '点击右上角「重新检测」读取当前状态'}
+                          </Text>
+                        )}
+                      </div>
+
+                      <div className="tb-section-box">
+                        <h3 className="tb-section-title">
+                          <ThunderboltOutlined aria-hidden /> 一键智能调优（系统层 + Tsubasa DB）
+                        </h3>
+                        <Space direction="vertical" size={14} style={{ width: '100%' }}>
+                          <Space wrap size={12} align="center">
+                            <Segmented
+                              value={tuneMode}
+                              onChange={(v) => setTuneMode(v === 'manual' ? 'manual' : 'auto')}
+                              options={[
+                                { value: 'auto', label: '自动测速 (Leaseweb iperf3)' },
+                                { value: 'manual', label: '手动指定带宽 (0 流量)' },
+                              ]}
+                            />
+                            <Select
+                              aria-label="HTB 整形策略"
+                              value={tuneForceHTB}
+                              onChange={setTuneForceHTB}
+                              style={{ width: 220 }}
+                              options={[
+                                { value: 'auto', label: 'HTB: 自动 (重传>0.5% 开启)' },
+                                { value: 'on', label: 'HTB: 强制开启整形' },
+                                { value: 'off', label: 'HTB: 仅纯 fq 队列' },
+                              ]}
+                            />
+                            <Space size={6}>
+                              <Switch
+                                aria-label="缺失工具自动安装"
+                                size="small"
+                                checked={tuneAutoInstall}
+                                onChange={setTuneAutoInstall}
+                              />
+                              <Text style={{ fontSize: 12.5 }}>自动补齐 tc / ethtool / iperf3</Text>
+                            </Space>
+                          </Space>
+
+                          {tuneMode === 'manual' && (
+                            <Space wrap size={8} align="center">
+                              <Text type="secondary">目标带宽 (Mbps)：</Text>
+                              <InputNumber
+                                aria-label="手动带宽 Mbps"
+                                min={10}
+                                max={10000}
+                                value={tuneManualMbps}
+                                onChange={(v) => setTuneManualMbps(Number(v) || 50)}
+                                style={{ width: 120 }}
+                              />
+                              {BANDWIDTH_PRESETS.map((p) => (
+                                <Button
+                                  key={p}
+                                  size="small"
+                                  type={tuneManualMbps === p ? 'primary' : 'default'}
+                                  onClick={() => setTuneManualMbps(p)}
+                                >
+                                  {p}M
+                                </Button>
+                              ))}
+                            </Space>
+                          )}
+
+                          <Space wrap size={10}>
+                            <Button
+                              loading={tuneRunning}
+                              icon={<SearchOutlined aria-hidden />}
+                              onClick={() => void runTuneAction(true)}
+                            >
+                              测速并预览方案（不改动）
+                            </Button>
+                            <Popconfirm
+                              title="确认备份当前配置并应用调优与开机持久化？"
+                              onConfirm={() => void runTuneAction(false)}
+                            >
+                              <Button
+                                type="primary"
+                                loading={tuneRunning}
+                                icon={<ThunderboltOutlined aria-hidden />}
+                              >
+                                一键调优并持久化
+                              </Button>
+                            </Popconfirm>
+                          </Space>
+                        </Space>
+                      </div>
+
+                      {tuneResult && (
+                        <div className="tb-section-box">
+                          <h3 className="tb-section-title">
+                            <CheckCircleOutlined aria-hidden />{' '}
+                            {tuneResult.applied ? '调优已应用结果' : '调优预览方案（尚未写入）'}
+                          </h3>
+
+                          {tuneResult.warnings && tuneResult.warnings.length > 0 && (
+                            <Alert
+                              type="warning"
+                              showIcon
+                              style={{ marginBottom: 12 }}
+                              message="执行告警"
+                              description={tuneResult.warnings.join('；')}
+                            />
+                          )}
+
+                          {tuneResult.benchmark && (
+                            <Space wrap size={[8, 8]} style={{ marginBottom: 12 }}>
+                              <Tag bordered={false} color="blue">
+                                节点 {tuneResult.benchmark.node}
+                              </Tag>
+                              <Tag bordered={false}>RTT {tuneResult.benchmark.rttMs} ms</Tag>
+                              <Tag bordered={false} color="cyan">
+                                稳态 {tuneResult.benchmark.steadyMbps} Mbps
+                              </Tag>
+                              <Tag bordered={false}>
+                                sent {tuneResult.benchmark.sentMbps} / recv{' '}
+                                {tuneResult.benchmark.recvMbps} Mbps
+                              </Tag>
+                              <Tag
+                                bordered={false}
+                                color={
+                                  tuneResult.benchmark.retransRatePct > 0.5 ? 'warning' : 'success'
+                                }
+                              >
+                                重传 {tuneResult.benchmark.retransmits} (
+                                {tuneResult.benchmark.retransRatePct}%)
+                              </Tag>
+                            </Space>
+                          )}
+
+                          <div className="tb-tune-stats">
+                            <div className="tb-tune-stat">
+                              <div className="tb-tune-stat-label">档位</div>
+                              <div className="tb-tune-stat-val">
+                                {tuneResult.plan.tier} ({tuneResult.plan.targetMbps}M)
+                              </div>
+                            </div>
+                            <div className="tb-tune-stat">
+                              <div className="tb-tune-stat-label">出口队列</div>
+                              <div className="tb-tune-stat-val">
+                                {tuneResult.plan.useHTB
+                                  ? `HTB ${tuneResult.plan.htbRateMbit}M + fq`
+                                  : `fq (${tuneResult.plan.fqFlowLimit})`}
+                              </div>
+                            </div>
+                            <div className="tb-tune-stat">
+                              <div className="tb-tune-stat-label">initcwnd / rwnd</div>
+                              <div className="tb-tune-stat-val">
+                                {tuneResult.plan.initCwnd} / {tuneResult.plan.initRwnd}
+                              </div>
+                            </div>
+                            <div className="tb-tune-stat">
+                              <div className="tb-tune-stat-label">max-rate / window</div>
+                              <div className="tb-tune-stat-val">
+                                {tuneResult.plan.tsubasaMaxRate} /{' '}
+                                {tuneResult.plan.tsubasaConnWindow}
+                              </div>
+                            </div>
+                            <div className="tb-tune-stat">
+                              <div className="tb-tune-stat-label">idle 超时</div>
+                              <div className="tb-tune-stat-val">{tuneResult.plan.tsubasaIdle}</div>
+                            </div>
+                          </div>
+
+                          <ul className="tb-tune-notes">
+                            {tuneResult.plan.notes.map((n) => (
+                              <li key={n}>{n}</li>
+                            ))}
+                          </ul>
+
+                          <div style={{ marginTop: 12 }}>
+                            <Table
+                              size="small"
+                              pagination={false}
+                              rowKey="key"
+                              dataSource={Object.entries(tuneResult.plan.sysctl).map(([k, v]) => ({
+                                key: k,
+                                value: v,
+                              }))}
+                              columns={[
+                                {
+                                  title: 'sysctl 参数',
+                                  dataIndex: 'key',
+                                  key: 'key',
+                                  render: (k: string) => (
+                                    <Text code style={{ fontSize: 12 }}>
+                                      {k}
+                                    </Text>
+                                  ),
+                                },
+                                {
+                                  title: '目标值',
+                                  dataIndex: 'value',
+                                  key: 'value',
+                                  render: (v: string) => (
+                                    <Text strong style={{ fontSize: 12 }}>
+                                      {v}
+                                    </Text>
+                                  ),
+                                },
+                              ]}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="tb-section-box">
+                        <h3 className="tb-section-title">
+                          <HistoryOutlined aria-hidden /> 调优备份与一键回滚
+                        </h3>
+                        <Table
+                          size="small"
+                          rowKey="id"
+                          pagination={{ pageSize: 5, showSizeChanger: false }}
+                          dataSource={tuneOverview?.snapshots || []}
+                          locale={{ emptyText: '暂无调优快照（首次执行调优后自动生成）' }}
+                          columns={[
+                            { title: '快照 ID', dataIndex: 'id', key: 'id' },
+                            { title: '说明', dataIndex: 'note', key: 'note' },
+                            {
+                              title: '原 Tsubasa 参数',
+                              key: 'orig',
+                              render: (_, s) => (
+                                <Text type="secondary" style={{ fontSize: 12 }}>
+                                  rate={s.tsubasaMaxRate || '空'} / win=
+                                  {s.tsubasaConnWindow || '空'} / idle={s.tsubasaIdle || '默认'}
+                                </Text>
+                              ),
+                            },
+                            {
+                              title: '操作',
+                              key: 'op',
+                              width: 110,
+                              render: (_, s) => (
+                                <Popconfirm
+                                  title={`确认无损回滚至快照 ${s.id}？`}
+                                  onConfirm={() => void handleRollbackTune(s.id)}
+                                >
+                                  <Button size="small" danger loading={tuneRunning}>
+                                    一键回滚
+                                  </Button>
+                                </Popconfirm>
+                              ),
+                            },
+                          ]}
+                        />
+                      </div>
+                    </Space>
                   )}
                 </div>
               </div>
