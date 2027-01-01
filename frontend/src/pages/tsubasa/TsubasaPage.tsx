@@ -111,6 +111,7 @@ interface TsubasaStatus {
   activeUsers: number;
   totalUp: number;
   totalDown: number;
+  detectedHost?: string;
   config: TsubasaConfig;
 }
 
@@ -203,6 +204,9 @@ export default function TsubasaPage() {
     .filter(Boolean)
     .join(' ');
 
+  const autoHost =
+    status?.detectedHost || (typeof window !== 'undefined' ? window.location.hostname : '');
+
   const loadAll = useCallback(
     async (silent = false, forceConfig = false) => {
       if (!silent) setLoading(true);
@@ -214,7 +218,10 @@ export default function TsubasaPage() {
         setStatus(st);
         setUsers(us || []);
         if (st?.config && (forceConfig || !configLoadedRef.current)) {
-          configForm.setFieldsValue(st.config);
+          configForm.setFieldsValue({
+            ...st.config,
+            publicHost: st.config.publicHost || st.detectedHost || window.location.hostname,
+          });
           configLoadedRef.current = true;
         }
       } catch (err) {
@@ -251,7 +258,10 @@ export default function TsubasaPage() {
         setStatus(st);
         setUsers(us || []);
         if (st?.config && !configLoadedRef.current) {
-          configForm.setFieldsValue(st.config);
+          configForm.setFieldsValue({
+            ...st.config,
+            publicHost: st.config.publicHost || st.detectedHost || window.location.hostname,
+          });
           configLoadedRef.current = true;
         }
       } catch {
@@ -397,7 +407,7 @@ export default function TsubasaPage() {
     setLinkModalOpen(true);
     setLinkLoading(true);
     try {
-      const host = status?.config?.publicHost || window.location.hostname;
+      const host = status?.config?.publicHost || autoHost;
       const res = await apiGet<{ link: string; raw: string }>(
         `/panel/api/tsubasa/users/link/${record.id}?host=${encodeURIComponent(host)}`,
       );
@@ -665,7 +675,9 @@ export default function TsubasaPage() {
                       <span className="tb-meta-chip">
                         {status?.config?.tunAddr || '10.9.0.1/24'}
                       </span>
-                      {status?.config?.publicHost && <span>出口: {status.config.publicHost}</span>}
+                      {(status?.config?.publicHost || autoHost) && (
+                        <span>出口: {status?.config?.publicHost || autoHost}</span>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -910,11 +922,27 @@ export default function TsubasaPage() {
                             <Input placeholder=":25001" />
                           </Form.Item>
                           <Form.Item
-                            name="publicHost"
                             label="公网 IP / 域名（生成链接用）"
-                            tooltip="留空则默认使用当前浏览器访问的域名或 IP"
+                            tooltip="自动识别当前访问的服务器 IP / 域名（适用于 NAT 与 SSH 登录 IP），留空也可自动使用"
                           >
-                            <Input placeholder="例如 8.218.228.41 或 vpn.example.com" />
+                            <Space.Compact style={{ width: '100%' }}>
+                              <Form.Item name="publicHost" noStyle>
+                                <Input
+                                  aria-label="公网 IP 或域名"
+                                  placeholder={
+                                    autoHost
+                                      ? `自动识别: ${autoHost}`
+                                      : '留空自动识别当前服务器 IP / 域名'
+                                  }
+                                />
+                              </Form.Item>
+                              <Button
+                                disabled={!autoHost}
+                                onClick={() => configForm.setFieldValue('publicHost', autoHost)}
+                              >
+                                自动识别
+                              </Button>
+                            </Space.Compact>
                           </Form.Item>
                           <Form.Item
                             name="tunAddr"

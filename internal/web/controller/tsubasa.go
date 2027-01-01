@@ -13,12 +13,34 @@ import (
 
 type TsubasaController struct {
 	tsubasaService service.TsubasaService
+	localStatus    func() *service.Status
 }
 
-func NewTsubasaController(g *gin.RouterGroup) *TsubasaController {
-	a := &TsubasaController{}
+func NewTsubasaController(g *gin.RouterGroup, localStatus func() *service.Status) *TsubasaController {
+	a := &TsubasaController{localStatus: localStatus}
 	a.initRouter(g)
 	return a
+}
+
+func detectServerHost(c *gin.Context, localStatus func() *service.Status) string {
+	reqHost := strings.TrimSpace(c.Request.Host)
+	if h, _, err := net.SplitHostPort(reqHost); err == nil {
+		reqHost = h
+	}
+	reqHost = strings.Trim(reqHost, "[]")
+	isLoopback := reqHost == "" || reqHost == "localhost" || reqHost == "127.0.0.1" || reqHost == "::1"
+	if !isLoopback {
+		return reqHost
+	}
+	if localStatus != nil {
+		if st := localStatus(); st != nil {
+			ip := strings.TrimSpace(st.PublicIP.IPv4)
+			if ip != "" && ip != "N/A" {
+				return ip
+			}
+		}
+	}
+	return reqHost
 }
 
 func (a *TsubasaController) initRouter(g *gin.RouterGroup) {
@@ -43,6 +65,7 @@ func (a *TsubasaController) getStatus(c *gin.Context) {
 		jsonMsg(c, "获取 Tsubasa 状态失败", err)
 		return
 	}
+	status.DetectedHost = detectServerHost(c, a.localStatus)
 	jsonObj(c, status, nil)
 }
 
@@ -154,12 +177,7 @@ func (a *TsubasaController) getUserLink(c *gin.Context) {
 	}
 	host := strings.TrimSpace(c.Query("host"))
 	if host == "" {
-		reqHost := c.Request.Host
-		if h, _, splitErr := net.SplitHostPort(reqHost); splitErr == nil {
-			host = h
-		} else {
-			host = reqHost
-		}
+		host = detectServerHost(c, a.localStatus)
 	}
 	link, raw, err := a.tsubasaService.GetUserLink(id, host)
 	if err != nil {

@@ -283,7 +283,7 @@ func (a *APIController) initRouter(g *gin.RouterGroup, router http.Handler) {
 	NewRealityWatchController(api.Group("/realityWatch"))
 
 	// Tsubasa VPN management API
-	NewTsubasaController(api.Group("/tsubasa"))
+	NewTsubasaController(api.Group("/tsubasa"), a.LastStatus)
 
 	// Extra routes
 	api.POST("/backuptotgbot", a.BackuptoTgbot)

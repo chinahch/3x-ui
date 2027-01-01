@@ -34,18 +34,19 @@ type TsubasaUserView struct {
 }
 
 type TsubasaStatusView struct {
-	Running     bool                   `json:"running"`
-	BinaryPath  string                 `json:"binaryPath"`
-	Version     string                 `json:"version"`
-	Began       string                 `json:"began"`
-	LastError   string                 `json:"lastError"`
-	OnlineUsers int                    `json:"onlineUsers"`
-	TotalUsers  int                    `json:"totalUsers"`
-	ActiveUsers int                    `json:"activeUsers"`
-	TotalUp     int64                  `json:"totalUp"`
-	TotalDown   int64                  `json:"totalDown"`
-	Config      *model.TsubasaConfig   `json:"config"`
-	About       *tsubasa.AboutResponse `json:"about,omitempty"`
+	Running      bool                   `json:"running"`
+	BinaryPath   string                 `json:"binaryPath"`
+	Version      string                 `json:"version"`
+	Began        string                 `json:"began"`
+	LastError    string                 `json:"lastError"`
+	OnlineUsers  int                    `json:"onlineUsers"`
+	TotalUsers   int                    `json:"totalUsers"`
+	ActiveUsers  int                    `json:"activeUsers"`
+	TotalUp      int64                  `json:"totalUp"`
+	TotalDown    int64                  `json:"totalDown"`
+	DetectedHost string                 `json:"detectedHost"`
+	Config       *model.TsubasaConfig   `json:"config"`
+	About        *tsubasa.AboutResponse `json:"about,omitempty"`
 }
 
 func (s *TsubasaService) GetConfig() (*model.TsubasaConfig, error) {
